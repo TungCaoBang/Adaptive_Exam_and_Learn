@@ -78,7 +78,7 @@ def _grade_and_finalize_attempt(attempt, assessment, answers_payload=None, now=N
                 )
                 db.session.add(ans_row)
                 answer_map[qid] = ans_row
-            else:
+            elif opt_id is None or valid_opt_id is not None:
                 ans_row.selected_option_id = valid_opt_id
 
     correct_count = 0
@@ -269,8 +269,14 @@ def quiz_page():
         if attempt is not None and attempt.status == "completed":
             return redirect(url_for("library.quiz_results", attempt_id=attempt.id))
 
+        if attempt is not None and attempt.status != "in_progress":
+            return error_response(
+                "Phiên làm bài này đã bị hủy hoặc không còn hiệu lực. Vui lòng tải lại đề thi để bắt đầu lượt mới.",
+                status=409,
+            )
+
         now = utcnow()
-        if attempt is None or attempt.status != "in_progress":
+        if attempt is None:
             attempt = Attempt(
                 user_id=g.current_user.id,
                 assessment_id=assessment.id,
@@ -1550,7 +1556,9 @@ def list_assessments():
             lid = _as_int(lesson_id, "lesson_id")
             explicit_rules = db.session.scalars(
                 select(LearningRule).where(
-                    LearningRule.trigger_condition.like(f"__assessment_lesson__:%:{lid}")
+                    LearningRule.trigger_condition.like(
+                        f"\\_\\_assessment\\_lesson\\_\\_:%:{lid}", escape="\\"
+                    )
                 )
             ).all()
             explicit_aids = []

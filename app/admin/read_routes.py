@@ -233,7 +233,11 @@ def overview():
         db.session.execute(select(Question.subject_id, func.count(Question.id)).group_by(Question.subject_id)).all()
     )
     assessment_counts = dict(
-        db.session.execute(select(Assessment.subject_id, func.count(Assessment.id)).group_by(Assessment.subject_id)).all()
+        db.session.execute(
+            select(Assessment.subject_id, func.count(Assessment.id))
+            .where(or_(Assessment.description.is_(None), Assessment.description != ADAPTIVE_MARKER))
+            .group_by(Assessment.subject_id)
+        ).all()
     )
     attempt_counts = dict(
         db.session.execute(

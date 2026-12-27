@@ -35,7 +35,7 @@ def _fold_text(value):
 
 
 def is_internal_assessment_rule_expr():
-    return LearningRule.trigger_condition.like("__assessment_%")
+    return LearningRule.trigger_condition.like(r"\_\_assessment\_%", escape="\\")
 
 
 def level_tier_label(level):
@@ -193,7 +193,9 @@ def sync_assessment_links(assessment, topic=None, lesson_ids=None, material_ids=
                 raise ValueError("Bài học liên kết phải thuộc cùng môn học với đề thi.")
         db.session.execute(
             delete(LearningRule).where(
-                LearningRule.trigger_condition.like(f"{ASSESSMENT_LESSON_PREFIX}{assessment.id}:%")
+                LearningRule.trigger_condition.like(
+                    f"\\_\\_assessment\\_lesson\\_\\_:{assessment.id}:%", escape="\\"
+                )
             )
         )
         for lid in unique_lids:

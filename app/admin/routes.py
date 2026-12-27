@@ -3,6 +3,7 @@ from sqlalchemy import delete, func, select
 from urllib.parse import urlparse
 
 from app.common.adaptive import (
+    ASSESSMENT_MATERIAL_PREFIX,
     ASSESSMENT_TOPIC_PREFIX,
     is_internal_assessment_rule_expr,
     sync_assessment_links,
@@ -322,6 +323,8 @@ def update_lesson(lesson_id):
         return error_response("Request body phải là JSON.", status=400)
     try:
         Lesson = get_model("Lesson")
+        Subject = get_model("Subject")
+        LearningRule = get_model("LearningRule")
     except RuntimeError as exc:
         return error_response(str(exc), status=503)
     lesson = db.session.get(Lesson, lesson_id)
@@ -330,6 +333,8 @@ def update_lesson(lesson_id):
     try:
         new_code = _required_text(body, "code", 100) if "code" in body else lesson.code
         new_subject_id = int(body["subject_id"]) if "subject_id" in body else lesson.subject_id
+        if new_subject_id != lesson.subject_id and db.session.get(Subject, new_subject_id) is None:
+            raise ValueError("Môn học không tồn tại.")
         dup = db.session.scalar(
             select(Lesson).where(
                 Lesson.subject_id == new_subject_id,
@@ -339,8 +344,17 @@ def update_lesson(lesson_id):
         )
         if dup is not None:
             return error_response("Mã bài học đã tồn tại trong môn học này.", status=409)
+        old_subject_id = lesson.subject_id
         lesson.subject_id = new_subject_id
         lesson.code = new_code
+        if new_subject_id != old_subject_id:
+            db.session.execute(
+                delete(LearningRule).where(
+                    LearningRule.trigger_condition.like(
+                        f"\\_\\_assessment\\_lesson\\_\\_:%:{lesson.id}", escape="\\"
+                    )
+                )
+            )
         if "title" in body:
             lesson.title = _required_text(body, "title", 300)
         if "objectives" in body:
@@ -458,6 +472,8 @@ def update_material(material_id):
     try:
         Material = get_model("Material")
         LessonMaterial = get_model("LessonMaterial")
+        Subject = get_model("Subject")
+        LearningRule = get_model("LearningRule")
     except RuntimeError as exc:
         return error_response(str(exc), status=503)
     material = db.session.get(Material, material_id)
@@ -474,9 +490,27 @@ def update_material(material_id):
         if "subject_id" in body:
             new_subject_id = int(body["subject_id"])
             if new_subject_id != material.subject_id:
+                if db.session.get(Subject, new_subject_id) is None:
+                    raise ValueError("Môn học không tồn tại.")
                 db.session.execute(
                     delete(LessonMaterial).where(LessonMaterial.material_id == material.id)
                 )
+                db.session.execute(
+                    delete(LearningRule).where(
+                        LearningRule.target_material_id == material.id,
+                        LearningRule.trigger_condition.like(
+                            r"\_\_assessment\_material\_\_:%", escape="\\"
+                        ),
+                    )
+                )
+                linked_rules = db.session.scalars(
+                    select(LearningRule).where(
+                        LearningRule.target_material_id == material.id,
+                        LearningRule.subject_id != new_subject_id,
+                    )
+                ).all()
+                for lr in linked_rules:
+                    lr.target_material_id = None
                 material.subject_id = new_subject_id
         if "difficulty" in body:
             material.difficulty = parse_difficulty(body["difficulty"])
@@ -811,12 +845,15 @@ def update_assessment(assessment_id):
     try:
         Assessment = get_model("Assessment")
         AssessmentQuestion = get_model("AssessmentQuestion")
+        Subject = get_model("Subject")
+        LearningRule = get_model("LearningRule")
     except RuntimeError as exc:
         return error_response(str(exc), status=503)
     assessment = db.session.get(Assessment, assessment_id)
     if assessment is None:
         return error_response("Không tìm thấy đề thi.", status=404)
     try:
+        old_subject_id = assessment.subject_id
         if "title" in body:
             assessment.title = _required_text(body, "title", 300)
         if "description" in body:
@@ -824,6 +861,28 @@ def update_assessment(assessment_id):
         for key in ("duration_minutes", "pass_score", "subject_id"):
             if key in body:
                 setattr(assessment, key, int(body[key]))
+        if assessment.subject_id != old_subject_id and db.session.get(Subject, assessment.subject_id) is None:
+            raise ValueError("Môn học không tồn tại.")
+        if assessment.subject_id != old_subject_id:
+            topic_rules = db.session.scalars(
+                select(LearningRule).where(
+                    LearningRule.trigger_condition == f"{ASSESSMENT_TOPIC_PREFIX}{assessment.id}"
+                )
+            ).all()
+            for tr in topic_rules:
+                tr.subject_id = assessment.subject_id
+            db.session.execute(
+                delete(LearningRule).where(
+                    LearningRule.trigger_condition.like(
+                        f"\\_\\_assessment\\_lesson\\_\\_:{assessment.id}:%", escape="\\"
+                    )
+                )
+            )
+            db.session.execute(
+                delete(LearningRule).where(
+                    LearningRule.trigger_condition == f"{ASSESSMENT_MATERIAL_PREFIX}{assessment.id}"
+                )
+            )
         if "type" in body:
             atype = str(body["type"]).lower()
             if atype not in ASSESSMENT_TYPES:
